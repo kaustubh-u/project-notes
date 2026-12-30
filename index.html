@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TsO36HseQcOxHmL/OloGa7jzXMGKnwbql+A+1YlSt4I=' 'sha256-aSl6y0/zIaVOTtBv9wOCC+GIX8UYLtwU39rY5u14xYI=' 'sha256-82SlBIAIQnbEAQYqUMB5HEV4t3UjNBwbtOPKzIjOqH8=' 'sha256-Dz4cJptK0QTUfMu2rtdSKu46jiTe49EmV7UMe2nTM+g=' 'sha256-KV5aiOoi/GDLBq2ywjSulJ5riWRYA3OBV/5PPa6s3pg='; style-src 'sha256-LWqXedm7cMejvNErkjZoJ0iRvTkf+Kp9Hrh6pL6oPcA='; img-src data:; font-src data:; media-src blob:; worker-src blob:; connect-src https://pubsmivmngftyityhngm.supabase.co wss://pubsmivmngftyityhngm.supabase.co; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TsO36HseQcOxHmL/OloGa7jzXMGKnwbql+A+1YlSt4I=' 'sha256-UogSxRtqO015zAHAsedIQ3tyCa4uOUkkLuy3Scd1nYc=' 'sha256-82SlBIAIQnbEAQYqUMB5HEV4t3UjNBwbtOPKzIjOqH8=' 'sha256-k+ACzr4sDtKRVFfjHCQrHO6FFCSsyeM9V/KNiHxYQC8=' 'sha256-sPMQmuE4i4ALRMv1/CHyUUtxPDw+beBamweBS4JzFQI='; style-src 'sha256-YRd7vdl3sHbh45ShtmA682Mh+dFtWJPdLzdlZJ4dqAA='; img-src data:; font-src data:; media-src blob:; worker-src blob:; connect-src https://pubsmivmngftyityhngm.supabase.co wss://pubsmivmngftyityhngm.supabase.co; form-action 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
@@ -363,6 +363,17 @@ body:has(#call:not([hidden])) #incoming { bottom: auto; top: 18px; }
 .documents li .grow { flex-basis: 220px; }
 .documents li b { display: block; font-weight: 600; line-height: 1.35; }
 .documents .empty { padding: 12px 0 0; }
+.files:empty { display: none; }
+.files { display: grid; gap: 8px; margin-top: 12px; }
+.files li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 7px 8px 7px 9px; border: 1px solid var(--line); border-radius: 11px; }
+.files .grow { flex-basis: 150px; line-height: 1.3; }
+.files b { display: block; font-size: 0.93rem; font-weight: 600; }
+.files .file-buttons { display: flex; }
+.attach-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 0.92rem; }
+.attach-head b { font-weight: 600; }
+.attach .files { margin-top: 4px; }
+.editor.dropping .attach { outline: 2px dashed var(--green); outline-offset: 8px; border-radius: 8px; background: var(--green-soft); }
+.editor[inert] { opacity: 0.75; }
 .file-type { display: grid; place-items: center; flex: none; width: 46px; height: 36px; font-size: 0.72rem; font-weight: 700; color: var(--green); background: var(--green-soft); border-radius: 9px; }
 .upload-status:not(:empty) { display: grid; gap: 7px; margin-top: 14px; overflow-wrap: anywhere; }
 .upload-status progress { width: 100%; height: 8px; accent-color: var(--green); }
@@ -494,11 +505,13 @@ async function signIn(username, password) {
 }
 
 const filePaths = new Map(); // document number -> where its file is
+const discussionFiles = new Map(); // discussion number -> where its files are
 const files = () => cloud.storage.from('documents');
 
 async function openProject(id) {
   const data = await ask_('app_project', { project: id });
   for (const document of data.documents) filePaths.set(document.id, document.path);
+  for (const { id: discussion } of data.discussions) discussionFiles.set(discussion, data.documents.filter((d) => d.discussionId === discussion).map((d) => d.path));
   return data;
 }
 
@@ -535,7 +548,10 @@ const ROUTES = [
   ['DELETE /api/projects/:id/members/:id', ([project, person]) => ask_('app_remove_member', { project, person })],
   ['POST /api/projects/:id/discussions', ([project], b) => ask_('app_save_discussion', { project, discussion: null, day: b.heldOn, topic: b.topic, body: b.body })],
   ['PUT /api/discussions/:id', ([discussion], b) => ask_('app_save_discussion', { project: null, discussion, day: b.heldOn, topic: b.topic, body: b.body })],
-  ['DELETE /api/discussions/:id', ([discussion]) => ask_('app_delete_discussion', { discussion })],
+  ['DELETE /api/discussions/:id', async ([discussion]) => {
+    await removeFiles(discussionFiles.get(discussion) || []);
+    await ask_('app_delete_discussion', { discussion });
+  }],
   ['POST /api/projects/:id/notes', ([project], b) => ask_('app_save_note', { project, note: null, body: b.body })],
   ['PUT /api/notes/:id', ([note], b) => ask_('app_save_note', { project: null, note, body: b.body })],
   ['DELETE /api/notes/:id', ([note]) => ask_('app_delete_note', { note })],
@@ -561,8 +577,9 @@ const VIEWABLE = {
 };
 const viewableType = (name) => VIEWABLE[(/\.([^.]+)$/.exec(name)?.[1] || '').toLowerCase()];
 
+// With a discussion number the file is added to that discussion.
 // fetch can't report how much of a file has been sent, so this uses the older way.
-async function sendDocument(projectId, file, onProgress) {
+async function sendDocument(projectId, file, onProgress, discussion) {
   const { data } = await cloud.auth.getSession();
   if (!data.session) throw problem('Please sign in.', 401);
   const path = `${projectId}/${crypto.randomUUID()}`;
@@ -581,7 +598,7 @@ async function sendDocument(projectId, file, onProgress) {
     request.send(file);
   });
   try {
-    await ask_('app_add_document', { project: projectId, file_path: path, file_name: file.name });
+    await ask_('app_add_document', { project: projectId, file_path: path, file_name: file.name, ...(discussion && { discussion }) });
   } catch (error) {
     await files().remove([path]).catch(() => {}); // not listed anywhere, so don't leave it behind
     throw error;
@@ -1202,11 +1219,16 @@ const calls = (() => {
     active.peers.set(client, peer);
     pc.ontrack = ({ track }) => {
       peer.media.addTrack(track);
-      peer.tile.video.play().catch((error) => {
-        // Other errors only mean the call ended or the picture changed meanwhile.
+      if (track.kind === 'video') { peer.tile.video.play().catch(() => {}); return; }
+      // Sound has its own player: a video player stays silent until the first picture, so nobody is heard while
+      // cameras are off. It gets its stream only now, because a player that starts with an empty one never plays.
+      const { sound } = peer.tile;
+      sound.srcObject = new MediaStream([track]);
+      sound.play().catch((error) => {
+        // Other errors only mean the call ended meanwhile.
         if (error.name !== 'NotAllowedError' || !active?.peers.has(client)) return;
         toast('Click anywhere in the page to hear the call.', true);
-        document.addEventListener('click', () => peer.tile.video.play().catch(() => {}), { once: true });
+        document.addEventListener('click', () => sound.play().catch(() => {}), { once: true });
       });
     };
     pc.onicecandidate = ({ candidate }) => {
@@ -1385,12 +1407,13 @@ const calls = (() => {
 
   function makeTile(user, self = false) {
     const video = h('video', { autoplay: true, playsinline: true });
-    video.muted = self;
+    video.muted = true; // only the picture; see ontrack
+    const sound = self ? null : h('audio', { autoplay: true });
     const note = h('span', { class: 'tile-note' });
     const muted = h('span', { class: 'tile-muted', title: 'Microphone off' }, icon('micOff'), h('span', { class: 'sr' }, 'Microphone off'));
-    const root = h('li', { class: self ? 'person self' : 'person' }, video, avatar(user),
+    const root = h('li', { class: self ? 'person self' : 'person' }, video, sound, avatar(user),
       h('p', {}, muted, h('span', {}, self ? 'You' : user.name), note));
-    return { root, video, note, muted };
+    return { root, video, sound, note, muted };
   }
 
   function drawTile(tile, { mic, video, screen }, note = '') {
@@ -2025,7 +2048,7 @@ async function projectPage(id) {
           isOwner && h('button', { type: 'button', class: 'quiet', onclick: editBrief }, icon('edit'), 'Edit'),
           isOwner && removeButton({
             title: `Delete "${project.name}"?`,
-            text: `This also deletes its common notes, ${hasDocuments ? 'documents ' : ''}and everyone's private notes in it. It can't be undone.`,
+            text: "This also deletes its common notes, all its files and everyone's private notes in it. It can't be undone.",
             yes: `Delete ${words.one}`,
           }, url, () => { page.replaceChildren(); location.hash = '#/'; }))),
       words.why ? h('div', { class: 'why-what' },
@@ -2113,8 +2136,40 @@ async function projectPage(id) {
     },
   }, icon('first'), 'First discussion');
 
+  const filesOf = (discussionId) => data.documents.filter((d) => d.discussionId === discussionId).reverse(); // oldest first
+  const fileRow = (name, bytes, ...buttons) => h('li', {}, fileType(name),
+    h('div', { class: 'grow' }, h('b', {}, name), h('span', { class: 'hint' }, showSize(bytes))), h('div', { class: 'file-buttons' }, buttons));
+
   function discussionForm(entry, close) {
-    return form({
+    let saved = entry;
+    let changed = false; // something was saved although the form is still open
+    let waiting = []; // chosen files; they are sent when the discussion is saved
+    const list = h('ul', { class: 'files' });
+    const status = h('div', { class: 'upload-status', role: 'status' });
+    const picker = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { add([...picker.files]); picker.value = ''; } });
+
+    function drawFiles() {
+      list.replaceChildren(
+        ...(saved ? filesOf(saved.id) : []).map((d) => fileRow(d.name, d.bytes, removeButton(
+          { title: 'Delete this file?', text: `"${d.name}" will be deleted from this discussion for everyone. It can't be brought back.` },
+          `/api/documents/${d.id}`, async () => { changed = true; data = await api('GET', url); drawFiles(); }))),
+        ...waiting.map((file) => fileRow(file.name, file.size, h('button', {
+          type: 'button',
+          class: 'quiet',
+          'aria-label': `Don't attach ${file.name}`,
+          onclick: () => { waiting = waiting.filter((f) => f !== file); drawFiles(); },
+        }, icon('close'), 'Remove'))));
+    }
+    function add(files) {
+      if (!files.length) return;
+      const fits = files.filter((f) => f.size <= MAX_MB * 1024 * 1024);
+      waiting.push(...fits);
+      status.replaceChildren(...files.filter((f) => !fits.includes(f)).map((f) => h('p', { class: 'error' }, `${f.name} is larger than ${MAX_MB} MB.`)));
+      if (fits.length) el.dataset.dirty = 'yes';
+      drawFiles();
+    }
+
+    const el = form({
       className: 'editor',
       fields: [
         h('div', { class: 'pair' },
@@ -2123,16 +2178,57 @@ async function projectPage(id) {
         field('What was discussed?', 'body', {
           rows: 5, value: entry && entry.body, maxlength: 50000, hint: 'Decisions, open questions, and who does what next.',
         }),
+        h('div', { class: 'field attach' }, h('div', { class: 'attach-head' }, h('b', {}, 'Files'), picker,
+          h('button', { type: 'button', onclick: () => picker.click() }, icon('upload'), 'Attach files')),
+        h('p', { class: 'hint' }, `Screenshots, PDF, CSV, Word or any other file, up to ${MAX_MB} MB each. You can also drag files here, or paste a screenshot with Ctrl+V.`),
+        list, status),
       ],
       submit: 'Save discussion',
       onSubmit: async (values) => {
-        await (entry ? api('PUT', `/api/discussions/${entry.id}`, values) : api('POST', `${url}/discussions`, values));
+        el.inert = true;
+        try {
+          if (saved) await api('PUT', `/api/discussions/${saved.id}`, values);
+          else {
+            const { id: newId } = await api('POST', `${url}/discussions`, values);
+            if (newId) saved = { id: newId };
+          }
+          changed = true;
+          if (waiting.length) {
+            if (!saved) { close(); await refresh(drawTimeline)(); toast("The discussion is saved without its files. Run the new setup.sql in Supabase, then attach them again.", true); return; }
+            const failed = await sendFiles(waiting, status, saved.id);
+            waiting = failed.map((f) => f.file);
+            if (failed.length) {
+              data = await api('GET', url).catch(() => data);
+              drawFiles();
+              throw new Error(`The text is saved, but not every file was uploaded. ${failed.map((f) => `${f.file.name}: ${f.message}`).join(' ')} Press "Save discussion" to try again.`);
+            }
+          }
+        } finally { el.inert = false; }
         close();
         await refresh(drawTimeline)();
         toast('Discussion saved');
       },
-      onCancel: close,
+      onCancel: () => { close(); if (changed) refresh(drawTimeline)().catch((error) => toast(error.message, true)); },
     });
+
+    el.addEventListener('dragover', (event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); el.classList.add('dropping'); } });
+    el.addEventListener('dragleave', (event) => { if (!el.contains(event.relatedTarget)) el.classList.remove('dropping'); });
+    el.addEventListener('drop', (event) => {
+      el.classList.remove('dropping');
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      add([...event.dataTransfer.files]);
+    });
+    el.addEventListener('paste', (event) => {
+      // Text copied from Word or Excel comes with a picture of itself; that is meant as text.
+      if (!event.clipboardData.files.length || event.clipboardData.types.includes('text/plain')) return;
+      event.preventDefault();
+      const now = new Date();
+      const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, '0')).join('-');
+      add([...event.clipboardData.files].map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${localDay(now)} ${time}.png`, { type: f.type }) : f)));
+    });
+    drawFiles();
+    return el;
   }
 
   function drawTimeline() {
@@ -2153,9 +2249,11 @@ async function projectPage(id) {
         h('time', { class: 'day', datetime: d.heldOn }, h('b', {}, day.getDate()),
           h('span', {}, day.toLocaleDateString('en-GB', { month: 'short' }), ' ', day.getFullYear())), content);
       const text = h('p', { class: i === 0 ? 'text' : 'text clamp' }, d.body);
+      const attached = filesOf(d.id);
       content.append(
         h('p', { class: 'meta' }, label(i) && h('span', { class: 'tag' }, label(i)), h('span', {}, ago(d.heldOn))),
         h('h3', {}, d.topic), text,
+        attached.length ? h('ul', { class: 'files', 'aria-label': 'Files' }, attached.map((f) => fileRow(f.name, f.bytes, ...fileButtons(f)))) : '',
         h('div', { class: 'foot' }, h('span', { class: 'by' }, avatar({ id: d.authorId, name: d.author }), d.authorId === me.id ? 'You' : d.author),
           d.authorId === me.id && h('span', { class: 'actions' },
             h('button', {
@@ -2163,7 +2261,7 @@ async function projectPage(id) {
               class: 'quiet',
               onclick: () => { content.replaceChildren(discussionForm(d, drawTimeline)); content.querySelector('[name=topic]').focus(); },
             }, icon('edit'), 'Edit'),
-            removeButton({ title: 'Delete this discussion?', text: `"${d.topic}" will be deleted for everyone on this ${words.one}.` },
+            removeButton({ title: 'Delete this discussion?', text: `"${d.topic}" ${attached.length ? 'and its files ' : ''}will be deleted for everyone on this ${words.one}.` },
               `/api/discussions/${d.id}`, refresh(drawTimeline)))));
       return item;
     })));
@@ -2250,28 +2348,34 @@ async function projectPage(id) {
   const uploadStatus = h('div', { class: 'upload-status', role: 'status' });
   let showAll = false;
 
-  async function uploadFiles(files) {
-    const problems = [];
-    let done = 0;
-    uploads += 1;
-    picker.disabled = true;
-    uploadButton.disabled = true;
+  // Sends files one after another, showing the progress in `status`. Returns those that failed.
+  async function sendFiles(files, status, discussionId) {
+    const failed = [];
     const bar = h('progress', { max: 100, value: 0, 'aria-label': 'Upload progress' });
     const line = h('span', {});
-    uploadStatus.replaceChildren(line, bar);
+    status.replaceChildren(line, bar);
+    uploads += 1;
     for (const [i, file] of files.entries()) {
       line.textContent = `Uploading ${file.name}${files.length > 1 ? ` (${i + 1} of ${files.length})` : ''}`;
       bar.value = 0;
       try {
         if (file.size > MAX_MB * 1024 * 1024) throw new Error(`This file is larger than ${MAX_MB} MB.`);
-        await sendDocument(data.project.id, file, (part) => { bar.value = part * 100; });
-        done += 1;
-      } catch (error) { problems.push(`${file.name}: ${error.message}`); }
+        await sendDocument(data.project.id, file, (part) => { bar.value = part * 100; }, discussionId);
+      } catch (error) { failed.push({ file, message: error.message }); }
     }
     uploads -= 1;
+    status.replaceChildren();
+    return failed;
+  }
+
+  async function uploadFiles(files) {
+    picker.disabled = true;
+    uploadButton.disabled = true;
+    const failed = await sendFiles(files, uploadStatus);
+    const done = files.length - failed.length;
     picker.disabled = false;
     uploadButton.disabled = false;
-    uploadStatus.replaceChildren(...problems.map((p) => h('p', { class: 'error' }, p)));
+    uploadStatus.replaceChildren(...failed.map((f) => h('p', { class: 'error' }, `${f.file.name}: ${f.message}`)));
     if (!done) return;
     toast(done === 1 ? 'Document uploaded' : `${done} documents uploaded`);
     await refresh(drawDocuments)().catch((error) => toast(error.message, true));
@@ -2303,20 +2407,24 @@ async function projectPage(id) {
     } catch (error) { tab?.close(); toast(error.message, true); }
   }
 
+  const fileType = (name) => h('span', { class: 'file-type', 'aria-hidden': 'true' }, (/\.([^.]{1,4})$/.exec(name)?.[1] || 'file').toUpperCase());
+  const fileButtons = (d) => [
+    viewableType(d.name) && h('button', { type: 'button', class: 'quiet', onclick: () => openDocument(d, false), 'aria-label': `Open ${d.name}` }, icon('open'), 'Open'),
+    h('button', { type: 'button', class: 'quiet', onclick: () => openDocument(d, true), 'aria-label': `Download ${d.name}` }, icon('download'), 'Download'),
+  ];
+
   function drawDocuments() {
-    const list = data.documents;
+    const list = data.documents.filter((d) => !d.discussionId);
     if (!list.length) {
       documentList.replaceChildren(h('p', { class: 'empty' }, 'No documents yet. Upload files, or drag them here.'));
       return;
     }
-    const ending = (name) => (/\.([^.]{1,4})$/.exec(name)?.[1] || 'file').toUpperCase();
     documentList.replaceChildren(h('ul', {}, (showAll ? list : list.slice(0, SHOWN)).map((d) => {
-      return h('li', {}, h('span', { class: 'file-type', 'aria-hidden': 'true' }, ending(d.name)),
+      return h('li', {}, fileType(d.name),
         h('div', { class: 'grow' }, h('b', {}, d.name),
           h('span', { class: 'hint' }, `${showSize(d.bytes)} · ${showTime(d.addedAt)} · added by ${d.addedById === me.id ? 'you' : d.addedBy}`)),
         h('div', { class: 'actions' },
-          viewableType(d.name) && h('button', { type: 'button', class: 'quiet', onclick: () => openDocument(d, false), 'aria-label': `Open ${d.name}` }, icon('open'), 'Open'),
-          h('button', { type: 'button', class: 'quiet', onclick: () => openDocument(d, true), 'aria-label': `Download ${d.name}` }, icon('download'), 'Download'),
+          fileButtons(d),
           (d.addedById === me.id || isOwner) && removeButton({
             title: 'Delete this document?', text: `"${d.name}" will be deleted for everyone on this ${words.one}. It can't be brought back.`,
           }, `/api/documents/${d.id}`, refresh(drawDocuments))));
